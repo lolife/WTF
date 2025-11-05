@@ -1,22 +1,28 @@
 #include <Arduino.h>
 #include <M5Unified.h>
+//#include <M5UnitUnified.h>
+//#include "Unit_Encoder.h"
 #include <Adafruit_NeoPixel.h>
 #include <ArduinoOTA.h>
-#include <WiFi.h>
+//#include <WiFi.h>
 #include <Wire.h>
-#include "rgb_lcd.h"
+//#include "rgb_lcd.h"
 
 #define LED_PIN 15      // GPIO pin for M5Go LED bar
 #define NUM_LEDS 10     // M5Go has 10 LEDs
 
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 
-int current_color = TFT_DARKGREY;
-int delay_time = 500;
-int batt_lvl;
-char title[64];
+//m5::unit::UnitUnified Units;
+//Unit_Encoder unitEncoder;
 
-rgb_lcd lcd;
+int current_color = TFT_DARKGREY;
+int delay_time = 25;
+int batt_lvl;
+char tmp_str[64];
+float x, y;
+
+//rgb_lcd lcd;
 
 const char* ssid = "knetX";
 const char* password = "koppeltoe";
@@ -30,81 +36,63 @@ int connect_wifi();
 
 void setup() {
   M5.begin();
-  M5.Display.setBrightness(50);
+  M5.Display.setBrightness(80);
   M5.Display.setTextSize(1);
   M5.Display.setTextColor( TFT_WHITE );
   M5.Display.setFont( &fonts::FreeSansBold18pt7b );
-  
-  WiFi.mode(WIFI_STA);  // Set WiFi to station mode
-  WiFi.begin(ssid, password);
-  display_msg("Connecting");
-  if( connect_wifi() ) {
-      ArduinoOTA.begin();
-  }
-  else
-      display_msg( "No Network" );
-  
-  strip.begin();
-  strip.setBrightness(255);
-  strip.clear();
-  strip.show();
+  M5.Display.clear( TFT_SILVER );
 
-  lcd.begin(16, 2);
-  lcd.setRGB(0, 255, 0);
-  M5.Display.clear( TFT_GREEN );
+  x = random((int)M5.Display.width());
+  y = random((int)M5.Display.height());
+
+  // x = (float)M5.Display.width()/2.0;
+  // y = (float)M5.Display.height()/2.0;
+  M5.Display.drawSpot( (int)x, (int)y, 4.0, TFT_MAROON );
+  //Serial.begin(9600);
+  //M5.Log.setLogLevel( m5::log_target_t::log_target_serial, ESP_LOG_INFO );
+  
 }
 
 void loop() {
-  M5.update();
-  ArduinoOTA.handle();
+//  static int count = 0;
+  static float spot_size = 10.0;
 
-  static int colorIndex = 0;
-  switch(colorIndex) {
-    case 0:
-      lcd.setRGB(255, 0, 0);
-      M5.Display.clear( TFT_BLUE );
-      break;
-    case 1:
-      lcd.setRGB(0, 0, 255);
-        M5.Display.clear( TFT_GREEN );
-      break;
-    case 2:
-      lcd.setRGB(0, 255, 0);
-        M5.Display.clear( TFT_YELLOW );
-      break;
-    case 3:
-      lcd.setRGB(255, 255, 0);
-        M5.Display.clear( TFT_MAGENTA );
-      break;
-    case 4:
-      lcd.setRGB(255, 0, 255);
-        M5.Display.clear( TFT_CYAN );
-      break;
-    case 5:
-      lcd.setRGB(0, 255, 255);
-        M5.Display.clear( TFT_RED );
-      break;
-  }
-  colorIndex = (colorIndex + 1) % 6;
-  
-  int batt_lvl_temp = M5.Power.getBatteryLevel();
-  if( batt_lvl_temp > 0 )
-    batt_lvl = batt_lvl_temp;
-  
-  if( M5.Power.isCharging() ) {
-    blink_leds( strip.Color(0, 0, 255) );
-    delay_time = 250;
-  }
-  else {
-    strip.clear();
-    strip.show();
-    delay_time = 500;
+  //M5.update();
 
-    if( batt_lvl < 26 ) {
-      blink_leds( strip.Color(255, 0, 0) );
-      delay_time = 250;
-    }
-   }
+  float x1, y1, z1;
+ 
+  M5.Imu.update();
+  M5.Imu.getAccelData( &x1, &y1, &z1 );
+  x -= x1;
+  y += y1;
+
+  if( x < 0 ) x = (float)M5.Display.width();
+  if( x >  (float)M5.Display.width() ) x = 0.0;
+  if( y < 0 ) x = (float)M5.Display.height();
+  if( y >  (float)M5.Display.height() ) y = 0.0;
+
+  M5.Display.drawSpot( (int)x, (int)y, spot_size, TFT_MAROON );
+  spot_size -= 0.05;
+  if( spot_size < -1.0 ) {
+    spot_size = 10.0;
+    x = random((int)M5.Display.width());
+    y = random((int)M5.Display.height());
+  }
+
+  //sprintf( tmp_str, "%d %d", (int)x, (int)y );
+  //display_msg( tmp_str );
+
+ // int x = (int)((float)analogRead(36)*0.078125);
+  //M5_LOGI( "x: %d count: %d", x, count );
+  // M5.Display.drawSpot( x, count++, (int)(count / 30), TFT_MAROON );
+  // if( count == M5.Display.height() ) {
+  //   count = 0;
+  //   M5.Display.setRotation( rotation++ % 8 );
+  //   M5.Display.clear( TFT_SILVER );
+  // }
+  //sprintf( tmp_str, "%0.0f", (float)analogRead(36)*0.078125 );
+  //display_msg( tmp_str );
+
   delay( delay_time );
 }
 
@@ -138,27 +126,16 @@ void center_cursor( const lgfx::GFXfont *new_font, int new_size, const char* for
     M5.Display.setCursor( (M5.Display.width() - textWidth) / 2, (M5.Display.height() - textHeight) / 2 );
 }
 
-void blink_leds( uint32_t new_color) {
-  strip.setBrightness(25);
-  strip.fill( new_color, 0, 5 );
-  strip.fill( strip.Color(0, 0, 0), 5, 5 );
-  strip.show();
-  delay(250);
-  strip.fill( strip.Color(0, 0, 0), 0, 5 );
-  strip.fill( new_color, 5, 5 );
-  strip.show();    
-}
-
-int connect_wifi() {    
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-        delay(500);
-        attempts++;
-    }
-    if (WiFi.status() != WL_CONNECTED) {
-        display_msg("Failed!");
-        return(-1);
-    }
-    display_msg("Connected!");
-    return(1);
-}
+// int connect_wifi() {    
+//     int attempts = 0;
+//     while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+//         delay(500);
+//         attempts++;
+//     }
+//     if (WiFi.status() != WL_CONNECTED) {
+//         display_msg("Failed!");
+//         return(-1);
+//     }
+//     display_msg("Connected!");
+//     return(1);
+// }
