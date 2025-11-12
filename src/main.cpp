@@ -1,170 +1,174 @@
 #include <Arduino.h>
 #include <M5Unified.h>
-//#include <M5UnitUnified.h>
-//#include "Unit_Encoder.h"
 #include <Adafruit_NeoPixel.h>
 #include <ArduinoOTA.h>
-//#include <WiFi.h>
-#include <Wire.h>
-//#include "rgb_lcd.h"
-#include <SD.h>
+#include <WiFi.h>
 
-#define LED_PIN 15      // GPIO pin for M5Go LED bar
-#define NUM_LEDS 10     // M5Go has 10 LEDs
-#define BOUNCE 0.85
-#define FRICTION 0.98
+// Hardware Configuration
+#define LED_PIN 15
+#define NUM_LEDS 10
+
+// Physics Constants
+#define BOUNCE_COEFFICIENT 0.85
+#define FRICTION_COEFFICIENT 0.98
+#define ACCEL_SENSITIVITY 3.0
+#define GYRO_SENSITIVITY 0.5
+#define SPIN_DAMPING 0.95
+#define SPIN_FORCE_MULTIPLIER 0.01
+
+// Display Configuration
+const int SCREEN_BRIGHTNESS = 80;
+const int BACKGROUND_COLOR = TFT_SILVER;
+const int BALL_COLOR = TFT_MAROON;
+const float BALL_SIZE = 10.0;
+const int UPDATE_DELAY_MS = 15;
 
 // WiFi & NTP Configuration
 const char* WIFI_SSID = "knetX";
 const char* WIFI_PASSWORD = "koppeltoe";
 const char* NTP_SERVER = "pool.ntp.org";
-const long GMT_OFFSET_SEC = -21600;  // CST
+const long GMT_OFFSET_SEC = -21600;  // CST (-6 hours)
 const int DAYLIGHT_OFFSET_SEC = 3600;
 
+// Global Objects
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 
-//m5::unit::UnitUnified Units;
-//Unit_Encoder unitEncoder;
+// Physics State
+struct BallState {
+    float x, y;           // Position
+    float vx, vy;         // Velocity
+    float spin;           // Angular velocity
+    int lastX, lastY;     // Previous position for erasing
+};
 
-int current_color = TFT_DARKGREY;
-int delay_time = 15;
-int batt_lvl;
-char tmp_str[64];
-float x, y;
-int w, h;
+BallState ball;
+int screenWidth, screenHeight;
 
-//rgb_lcd lcd;
-
-float round_float( float x );
-void led_rainbow();
-void display_msg(const char *msg);
-void center_cursor( const lgfx::GFXfont *new_font, int new_size, const char* formatted_string );
-void blink_leds( uint32_t new_color);
+// Function Declarations
 bool initializeWiFi();
+void displayMessage(const char* msg);
+void centerCursor(const lgfx::GFXfont* font, int size, const char* text);
+void updatePhysics(BallState& ball);
+void handleBoundaryCollisions(BallState& ball);
+void renderBall(const BallState& ball);
+BallState initializeBall( BallState b );
 
 void setup() {
-  M5.begin();
-  M5.Display.setBrightness(80);
-  M5.Display.setTextSize(1);
-  M5.Display.setTextColor( TFT_WHITE );
-  M5.Display.setFont( &fonts::FreeSansBold18pt7b );
+    M5.begin();
+    M5.Display.setBrightness(SCREEN_BRIGHTNESS);
+    M5.Display.setTextSize(1);
+    M5.Display.setTextColor(TFT_WHITE);
+    M5.Display.setFont(&fonts::FreeSansBold18pt7b);
 
-    // Connect WiFi and setup time
+    // Initialize WiFi and OTA
     if (initializeWiFi()) {
         ArduinoOTA.begin();
         configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
     } else {
-        display_msg( "No Network" );
+        displayMessage("No Network");
     }
 
-  // if (!SD.begin(4)) {
-  //   M5.Display.println("SD Card Mount Failed");
-  //   return;
-  // }
-  // M5.Display.println("SD Card Ready");
-  M5.Display.clear( TFT_SILVER );
+    // Setup display
+    M5.Display.clear(BACKGROUND_COLOR);
+    screenWidth = M5.Display.width();
+    screenHeight = M5.Display.height();
 
-  w = M5.Display.width();
-  h = M5.Display.height();
-  x = (float)random(w);
-  y = (float)random(h);
-
-  M5.Display.drawSpot( (int)x, (int)y, 4.0, TFT_MAROON );
+    ball = initializeBall( ball );
+    renderBall( ball );
 }
-
-void loop() {
-  float spot_size = 10.0;
-  static int last_x = -1, last_y = -1;
-  ArduinoOTA.handle();
-
-  // Separate velocity from position
-  static float vx = 0.0;  // velocity X
-  static float vy = 0.0;  // velocity Y
-  static float spin = 0.0; 
-
-  float ax, ay, az;
-  float gx, gy, gz;
-
-  M5.Imu.update();
-  M5.Imu.getAccelData(&ax, &ay, &az);
-  M5.Imu.getGyroData(&gx, &gy, &gz);
-  
-  // Apply acceleration to velocity (not position directly)
-  vx -= ax * 3;  // Adjust multiplier for sensitivity
-  vy += ay * 3;
-  
-  // Use gyroscope Z-axis for spin effect
-  spin += gz * 0.5;  // Accumulate rotation
-  spin *= 0.95;      // Damping on spin
-  
-  // Spin creates a circular force component
-  float spin_force = spin * 0.01;
-  vx += sin(millis() * 0.001) * spin_force;
-  vy += cos(millis() * 0.001) * spin_force;
-
-  // Apply FRICTION/damping to velocity
-  vx *= FRICTION;  // FRICTION coefficient (0.95-0.99)
-  vy *= FRICTION;
-  
-  // Update position with velocity
-  x += vx;
-  y += vy;
-  
-  // Bounce off boundaries instead of wrapping
-  if (x < spot_size) {
-    x = spot_size;
-    vx = -vx *BOUNCE;  // Bounce with energy loss
-  }
-  if (x > (float)w-spot_size) {
-    x = (float)w-spot_size;
-    vx = -vx *BOUNCE;
-  }
-  if (y < spot_size) {
-    y = spot_size;
-    vy = -vy *BOUNCE;
-  }
-  if (y > (float)h-spot_size) {
-    y = (float)h-spot_size;
-    vy = -vy *BOUNCE;
-  }
-  
-  // Erase old spot
-  if (last_x >= 0) {
-    int erase_radius = (int)spot_size + 2;
-    M5.Display.fillCircle(last_x, last_y, erase_radius, TFT_SILVER);
-  }
-  
-  // Draw new spot
-  M5.Display.drawSpot((int)x, (int)y, spot_size, TFT_MAROON);
-  
-  last_x = (int)x;
-  last_y = (int)y;
  
-  delay(delay_time);
+void loop() {
+    ArduinoOTA.handle();
+
+    // Update physics simulation
+    updatePhysics(ball);
+    
+    // Handle boundary collisions
+    handleBoundaryCollisions(ball);
+    
+    // Render the ball
+    renderBall(ball);
+    
+    delay(UPDATE_DELAY_MS);
 }
 
-void display_msg(const char *msg) {
-    M5.Display.clear();
-    M5.Display.setFont( &fonts::FreeSansBold18pt7b );
-    M5.Display.setTextSize(1);
-    center_cursor( &fonts::FreeSansBold18pt7b, 1, msg );
-    M5.Display.printf("%s", msg);
-    delay(1000);
+void updatePhysics(BallState& ball) {
+    float ax, ay, az;
+    float gx, gy, gz;
+
+    // Read sensor data
+    M5.Imu.update();
+    M5.Imu.getAccelData(&ax, &ay, &az);
+    M5.Imu.getGyroData(&gx, &gy, &gz);
+    
+    // Apply acceleration from tilt (gravity effect)
+    ball.vx -= ax * ACCEL_SENSITIVITY;
+    ball.vy += ay * ACCEL_SENSITIVITY;
+    
+    // Apply gyroscope for spin effect
+    ball.spin += gz * GYRO_SENSITIVITY;
+    ball.spin *= SPIN_DAMPING;
+    
+    // Spin creates a circular force component (Magnus effect)
+    float spinForce = ball.spin * SPIN_FORCE_MULTIPLIER;
+    ball.vx += sin(millis() * 0.001) * spinForce;
+    ball.vy += cos(millis() * 0.001) * spinForce;
+
+    // Apply friction/air resistance
+    ball.vx *= FRICTION_COEFFICIENT;
+    ball.vy *= FRICTION_COEFFICIENT;
+    
+    // Update position
+    ball.x += ball.vx;
+    ball.y += ball.vy;
 }
 
-void center_cursor( const lgfx::GFXfont *new_font, int new_size, const char* formatted_string ) {
-    M5.Display.setFont( new_font );
-    M5.Display.setTextSize( new_size );
-    int textWidth  = M5.Display.textWidth(  formatted_string );
-    int textHeight = M5.Display.fontHeight();
-    M5.Display.setCursor( (M5.Display.width() - textWidth) / 2, (M5.Display.height() - textHeight) / 2 );
+void handleBoundaryCollisions(BallState& ball) {
+    // Left boundary
+    if (ball.x < BALL_SIZE) {
+        ball.x = BALL_SIZE;
+        ball.vx = -ball.vx * BOUNCE_COEFFICIENT;
+    }
+    
+    // Right boundary
+    if (ball.x > screenWidth - BALL_SIZE) {
+        ball.x = screenWidth - BALL_SIZE;
+        ball.vx = -ball.vx * BOUNCE_COEFFICIENT;
+    }
+    
+    // Top boundary
+    if (ball.y < BALL_SIZE) {
+        ball.y = BALL_SIZE;
+        ball.vy = -ball.vy * BOUNCE_COEFFICIENT;
+    }
+    
+    // Bottom boundary
+    if (ball.y > screenHeight - BALL_SIZE) {
+        ball.y = screenHeight - BALL_SIZE;
+        ball.vy = -ball.vy * BOUNCE_COEFFICIENT;
+    }
+}
+
+void renderBall(const BallState& ball) {
+    // Erase previous position
+    if (ball.lastX >= 0) {
+        int eraseRadius = (int)BALL_SIZE + 2;
+        M5.Display.fillCircle(ball.lastX, ball.lastY, eraseRadius, BACKGROUND_COLOR);
+    }
+    
+    // Draw new position
+    M5.Display.drawSpot((int)ball.x, (int)ball.y, BALL_SIZE, BALL_COLOR);
+    
+    // Update last position (modify through struct reference)
+    const_cast<BallState&>(ball).lastX = (int)ball.x;
+    const_cast<BallState&>(ball).lastY = (int)ball.y;
 }
 
 bool initializeWiFi() {
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     
-    display_msg("Connecting");
+    displayMessage("Connecting");
     
     int attempts = 0;
     while (WiFi.status() != WL_CONNECTED && attempts < 20) {
@@ -173,6 +177,32 @@ bool initializeWiFi() {
     }
     
     bool connected = (WiFi.status() == WL_CONNECTED);
-    display_msg(connected ? "Connected!" : "Failed!");
+    displayMessage(connected ? "Connected!" : "Failed!");
     return connected;
+}
+
+void displayMessage(const char* msg) {
+    M5.Display.clear();
+    M5.Display.setFont(&fonts::FreeSansBold18pt7b);
+    M5.Display.setTextSize(1);
+    centerCursor(&fonts::FreeSansBold18pt7b, 1, msg);
+    M5.Display.printf("%s", msg);
+    delay(1000);
+}
+
+void centerCursor(const lgfx::GFXfont* font, int size, const char* text) {
+    M5.Display.setFont(font);
+    M5.Display.setTextSize(size);
+    int textWidth = M5.Display.textWidth(text);
+    int textHeight = M5.Display.fontHeight();
+    M5.Display.setCursor((M5.Display.width() - textWidth) / 2, 
+                        (M5.Display.height() - textHeight) / 2);
+}
+
+BallState initializeBall( BallState b ) {
+  b = {0, 0, 0, 0, 0, -1, -1};
+  b.x = (float)random(screenWidth);
+  b.y = (float)random(screenHeight);
+
+  return(b);
 }
