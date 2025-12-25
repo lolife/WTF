@@ -1,10 +1,13 @@
 #include <Arduino.h>
 #include <M5Unified.h>
-//#include <Adafruit_NeoPixel.h>
-#include <ArduinoOTA.h>
+#include <Adafruit_NeoPixel.h>
 #include <WiFi.h>
 
-#define NUM_BALLS 12
+#include "credentials.h"
+
+int NUM_BALLS=24;
+
+#define MAX_BALLS 100
 
 // Hardware Configuration
 #define LED_PIN 15
@@ -21,14 +24,12 @@
 // Display Configuration
 const int SCREEN_BRIGHTNESS = 100;
 const int BACKGROUND_COLOR = TFT_BLACK;
-const int BALL_COLOR = TFT_SKYBLUE;
+const int BALL_COLOR = TFT_RED;
 const float MAX_BALL_SIZE = 10.0;
 const float MIN_BALL_SIZE = 2.5;
 const int UPDATE_DELAY_MS = 10;
 
 // WiFi & NTP Configuration
-const char* WIFI_SSID = "knetX";
-const char* WIFI_PASSWORD = "koppeltoe";
 const char* NTP_SERVER = "pool.ntp.org";
 const long GMT_OFFSET_SEC = -21600;  // CST (-6 hours)
 const int DAYLIGHT_OFFSET_SEC = 3600;
@@ -37,7 +38,7 @@ const float m0 = (MIN_BOUNCE - MAX_BOUNCE)/(MAX_BALL_SIZE-MIN_BALL_SIZE);  // Sl
 const float b0 = MAX_BOUNCE - m0*MIN_BALL_SIZE;
 
 // Global Objects
-//Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
+Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 
 // Physics State
 struct BallState {
@@ -50,11 +51,10 @@ struct BallState {
     float bounce;        // Bounce coefficient
 };
 
-BallState balls[NUM_BALLS];
+BallState balls[MAX_BALLS];
 int screenWidth, screenHeight;
 
 // Function Declarations
-bool initializeWiFi();
 void displayMessage(const char* msg);
 void centerCursor(const lgfx::GFXfont* font, int size, const char* text);
 void updatePhysics(BallState& ball);
@@ -64,6 +64,7 @@ void initializeBalls();
 BallState initializeBall( BallState b );
 
 void setup() {
+    Serial.begin(115200);
     M5.begin();
     M5.Display.setBrightness(SCREEN_BRIGHTNESS);
 
@@ -72,14 +73,31 @@ void setup() {
     screenWidth = M5.Display.width();
     screenHeight = M5.Display.height();
 
+    strip.begin();
+    strip.fill( RED, 0, 0 );
+    strip.show();
+
     initializeBalls();
 }
  
 void loop() {
+    static int currentColor = 0;
     static int curr_balls = 1;
     static unsigned long lastLog = 0;
-    //ArduinoOTA.handle();
 
+    M5.update();
+    strip.fill( currentColor++, 0, 0 );
+    strip.show();
+
+    if( M5.BtnA.wasClicked() )
+        NUM_BALLS+=10;
+    if( M5.BtnC.wasClicked() )
+        NUM_BALLS-=10;
+    if( M5.BtnB.wasClicked() ) {
+        curr_balls = 1;
+        initializeBalls();
+        M5.Display.clear(BACKGROUND_COLOR);
+    }
     // Update physics simulation and render
     for( int i = 0; i < curr_balls; i++ ) {
         updatePhysics(balls[i]);
@@ -87,7 +105,7 @@ void loop() {
         renderBall(balls[i]);
     }
 
-    if (millis() - lastLog > 500) {
+    if (millis() - lastLog > 1000) {
         
         if( curr_balls > NUM_BALLS )  {
             curr_balls = NUM_BALLS;
@@ -106,6 +124,7 @@ void updatePhysics(BallState& ball) {
     float ax, ay, az;
     float gx, gy, gz;
     float force_scale_factor = sqrt(ball.size);
+    float fudge = -1.0;
 
     // Read sensor data
     M5.Imu.update();
@@ -114,7 +133,7 @@ void updatePhysics(BallState& ball) {
     
     // Apply acceleration from tilt (gravity effect)
     ball.vx -= ax * ACCEL_SENSITIVITY/force_scale_factor;
-    ball.vy += ay * ACCEL_SENSITIVITY/force_scale_factor;
+    ball.vy += ay * ACCEL_SENSITIVITY/force_scale_factor + fudge;
     
     // Apply gyroscope for spin effect
     ball.spin += gz * GYRO_SENSITIVITY;
@@ -175,23 +194,6 @@ void renderBall(const BallState& ball) {
     const_cast<BallState&>(ball).lastY = (int)ball.y;
 }
 
-bool initializeWiFi() {
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    
-    displayMessage("Connecting");
-    
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-        delay(1000);
-        attempts++;
-    }
-    
-    bool connected = (WiFi.status() == WL_CONNECTED);
-    displayMessage(connected ? "Connected!" : "Failed!");
-    return connected;
-}
-
 void displayMessage(const char* msg) {
     M5.Display.clear();
     M5.Display.setFont(&fonts::FreeSansBold18pt7b);
@@ -211,8 +213,8 @@ void centerCursor(const lgfx::GFXfont* font, int size, const char* text) {
 }
 
 void initializeBalls() {
-    randomSeed( analogRead(0) );
-    for( int i = 0; i < NUM_BALLS; i++ ) {
+    randomSeed( analogRead(G1)*analogRead(G2) );
+    for( int i = 0; i < MAX_BALLS; i++ ) {
         balls[i] = initializeBall( balls[i] );
     }
 }
@@ -229,9 +231,9 @@ BallState initializeBall(BallState b) {
   b.bounce = (m0 * b.size) + b0;  // Larger balls bounce less
   
   // Random shade of blue: R=0-50, G=0-100, B=150-255
-  int r = random(64);      // Low red
-  int g = random(128);     // Low to medium green
-  int b_val = random(128, 256);  // High blue
+  int r = random(256);      // Low red
+  int g = random(256);     // Low to medium green
+  int b_val = random(256);  // High blue
   b.color = M5.Display.color565(r, g, b_val);
   
   return(b);
